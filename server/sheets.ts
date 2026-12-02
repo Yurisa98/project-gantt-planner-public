@@ -3,6 +3,7 @@ import { applyChanges, emptyData, ScheduleIndex, summaries, tables, taskWarnings
 
 const columns = ['ID', 'Version', 'Name', 'Project ID', 'Phase', 'Owner', 'Planned Start', 'Planned End', 'Actual Start', 'Actual End', 'Status', '% Complete', 'Dependency IDs', 'Notes', 'Code', 'Module fields', 'Archived'];
 const ledger = ['Operations', 'History'] as const;
+const historyHeaders = ['Operation ID', 'Timestamp', 'Actor', 'Table', 'Record ID', 'Version', 'Before', 'After', 'Schedule change reason'];
 type Ledger = typeof ledger[number];
 type Sheet = Table | Ledger;
 type Cell = string | number | boolean;
@@ -49,7 +50,7 @@ export class SheetsStore {
     const existing = new Set(result.sheets.map(sheet => sheet.properties.title));
     const missing = [...tables, ...ledger].filter(name => !existing.has(name));
     if (missing.length) await this.batch(missing.map(title => ({ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: 17, frozenRowCount: 1 } } } })));
-    const headers: Record<Ledger, Cell[]> = { Operations: ['Operation ID', 'Actor', 'Fingerprint', 'Committed', 'Warnings'], History: ['Operation ID', 'Timestamp', 'Actor', 'Table', 'Record ID', 'Version', 'Before', 'After'] };
+    const headers: Record<Ledger, Cell[]> = { Operations: ['Operation ID', 'Actor', 'Fingerprint', 'Committed', 'Warnings'], History: historyHeaders };
     for (const title of [...tables, ...ledger]) {
       if ((await this.read(`${q(title)}!A1:A1`)).length) continue;
       const range = `${q(title)}!A1`;
@@ -139,7 +140,7 @@ export class SheetsStore {
       if (committed[1] !== actor || committed[2] !== fingerprint) throw new ValidationError('This operation ID belongs to a different edit.');
       return { warnings: JSON.parse(String(committed[4] || '[]')) as string[] };
     }
-    const next = applyChanges(state.data, changes);
+    const next = applyChanges(state.data, changes, { requireScheduleReason: true });
     const when = new Date().toISOString();
     const warnings = changes.length === 1 && changes[0].table === 'Tasks' ? taskWarnings(changes[0].record, next.data.Tasks).slice(0, 10) : [];
     const counts = { ...state.counts };
@@ -152,9 +153,13 @@ export class SheetsStore {
       entries.push({ index, value });
       updates.set(title, entries);
     };
-    for (const { table, before, after } of next.audited) {
+    if (next.audited.some(change => change.scheduleReason)) {
+      // Label column I in workspaces created before schedule reasons were added.
+      requests.push({ updateCells: { start: { sheetId: state.ids.History, rowIndex: 0, columnIndex: historyHeaders.length - 1 }, rows: [rowData(historyHeaders.slice(-1))], fields: 'userEnteredValue' } });
+    }
+    for (const { table, before, after, scheduleReason } of next.audited) {
       append(table, encode(after), state.rows[table].get(after.id));
-      append('History', [operationId, when, actor, table, after.id, after.version, before ? JSON.stringify(before) : '', JSON.stringify(after)]);
+      append('History', [operationId, when, actor, table, after.id, after.version, before ? JSON.stringify(before) : '', JSON.stringify(after), scheduleReason]);
     }
     append('Operations', [operationId, actor, fingerprint, when, JSON.stringify(warnings)]);
     for (const [title, entries] of updates) {
