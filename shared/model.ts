@@ -14,7 +14,10 @@ export interface RecordData {
   fields: { [key: string]: string | number }; archived: boolean;
 }
 export type Data = Record<Table, RecordData[]>;
-export interface Change { table: Table; record: RecordData; expectedVersion: number }
+export interface Change { table: Table; record: RecordData; expectedVersion: number; scheduleReason?: string }
+export const scheduleReasonMaxLength = 1000;
+export const plannedDatesChanged = (before: RecordData, after: RecordData) =>
+  before.plannedStart !== after.plannedStart || before.plannedEnd !== after.plannedEnd;
 export interface ProjectSummary extends RecordData { tasks: number; done: number; overdue: number; planned: number }
 export interface Filters { project: string; q: string; start: string; end: string; status: string; phase?: string }
 export interface ScheduleRow { kind: 'project' | 'phase' | 'task'; key: string; record: RecordData; count?: number }
@@ -97,7 +100,7 @@ function validateRecord(table: Table, row: RecordData) {
   if (table === 'Members' && (!['Owner','Editor','Viewer'].includes(String(row.fields.role)) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.title))) fail('Enter a Google account email and a role.');
 }
 
-export function applyChanges(data: Data, changes: Change[], preserveVersions = false) {
+export function applyChanges(data: Data, changes: Change[], { preserveVersions = false, requireScheduleReason = false } = {}) {
   if (!Array.isArray(changes) || !changes.length) throw new ValidationError('There are no changes to save.');
   const maps = Object.fromEntries(tables.map(table => [table, new Map(data[table].map(row => [row.id, row]))])) as Record<Table, Map<string, RecordData>>;
   const changed = new Set<string>();
@@ -110,9 +113,13 @@ export function applyChanges(data: Data, changes: Change[], preserveVersions = f
     changed.add(key);
     const before = maps[table].get(record.id);
     if ((before?.version ?? 0) !== expectedVersion) throw new Conflict(before);
+    const rescheduled = table === 'Tasks' && before && plannedDatesChanged(before, record);
+    const scheduleReason = rescheduled && typeof change.scheduleReason === 'string' ? change.scheduleReason.trim() : '';
+    if (rescheduled && requireScheduleReason && !scheduleReason) throw new ValidationError('Enter a reason or decision reference for the planned date change.');
+    if (scheduleReason.length > scheduleReasonMaxLength) throw new ValidationError(`Limit the schedule change reason to ${scheduleReasonMaxLength} characters.`);
     const after = { ...record, title: record.title.trim(), version: preserveVersions ? Math.max(1, record.version) : expectedVersion + 1 };
     maps[table].set(record.id, after);
-    return { table, before, after };
+    return { table, before, after, scheduleReason };
   });
   const activeProjects = [...maps.Projects.values()].filter(project => !project.archived);
   if (activeProjects.length > 500) throw new ValidationError('This workspace supports up to 500 active projects.');

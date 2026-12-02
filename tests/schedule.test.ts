@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { performance } from 'node:perf_hooks';
-import { addDays, addYears, applyChanges, Conflict, defaultProgress, emptyData, makeRecord, nextPeriod, periodStart, periods, ScheduleIndex, shift, summaries, taskWarnings, type Change } from '../shared/model';
+import { addDays, addYears, applyChanges, Conflict, defaultProgress, emptyData, makeRecord, nextPeriod, periodStart, periods, ScheduleIndex, shift, summaries, tables, taskWarnings, type Change } from '../shared/model';
+import { SheetsStore } from '../server/sheets';
 
 const project = makeRecord({ id: 'p', title: 'Project' });
 const task = makeRecord({ id: 't', projectId: 'p', title: 'Task', plannedStart: '2026-12-29', plannedEnd: '2027-01-02', actualStart: '2026-12-31', status: 'In Progress', progress: 40 });
@@ -34,6 +35,66 @@ test('project/task changes are atomic and stale saves expose the current version
   assert.throws(() => applyChanges(second, [{ table: 'Tasks', record: stored, expectedVersion: 1 }]), error => error instanceof Conflict && error.current?.version === 2);
   assert.throws(() => applyChanges(first, [{ table: 'Tasks', record: { ...stored, plannedEnd: '2036-12-29' }, expectedVersion: 1 }]), /exceeds 10 years/);
   assert.equal(first.Tasks[0].plannedEnd, '2027-01-02');
+});
+
+test('Team reschedules require a fresh reason and audit it with old and new dates', () => {
+  const data = applyChanges(emptyData(), setup).data;
+  const before = data.Tasks[0];
+  const edited = { ...before, plannedEnd: '2027-01-03' };
+  const edit: Change = { table: 'Tasks', record: edited, expectedVersion: before.version };
+  const team = { requireScheduleReason: true };
+  assert.throws(() => applyChanges(data, [edit], team), /reason/i);
+  assert.equal(data.Tasks[0], before);
+  const saved = applyChanges(data, [{ ...edit, scheduleReason: '  DEC-014: Permit slot moved  ' }], team);
+  assert.deepEqual(saved.audited, [{ table: 'Tasks', before, after: { ...edited, version: 2 }, scheduleReason: 'DEC-014: Permit slot moved' }]);
+  const moved = shift(saved.data.Tasks[0], 2, 'move');
+  const drag: Change = { table: 'Tasks', record: moved, expectedVersion: 2 };
+  assert.throws(() => applyChanges(saved.data, [{ ...drag, scheduleReason: '  ' }], team), /reason/i);
+  const next = applyChanges(saved.data, [{ ...drag, scheduleReason: 'DEC-015: Access window changed' }], team);
+  assert.deepEqual(next.audited, [{ table: 'Tasks', before: saved.data.Tasks[0], after: { ...moved, version: 3 }, scheduleReason: 'DEC-015: Access window changed' }]);
+  assert.equal(next.data.Tasks[0].actualStart, before.actualStart);
+  assert.equal(next.data.Tasks[0].actualEnd, before.actualEnd);
+  assert.equal(next.data.Tasks[0].notes, before.notes);
+  assert.doesNotThrow(() => applyChanges(data, [edit]));
+  assert.doesNotThrow(() => applyChanges(emptyData(), setup, team));
+  assert.doesNotThrow(() => applyChanges(data, [{ ...edit, record: { ...before, notes: 'Updated task note' } }], team));
+});
+
+test('Team saves append one History row per reschedule, including on retry', async () => {
+  const data = applyChanges(emptyData(), setup).data;
+  const [before] = data.Tasks;
+  const sheetNames = [...tables, 'History', 'Operations'];
+  const ids = Object.fromEntries(sheetNames.map((name, index) => [name, index]));
+  const counts = Object.fromEntries(sheetNames.map(name => [name, 1 + (name in data ? data[name as keyof typeof data].length : 0)]));
+  const rows = Object.fromEntries(tables.map(name => [name, new Map(data[name].map((record, index) => [record.id, index + 1]))]));
+  const state = { data, ids, counts, rows, grids: Object.fromEntries(sheetNames.map(name => [name, 1000])), operations: [] as string[][] };
+  type BatchUpdate = { updateCells?: { start: { sheetId: number; rowIndex: number }; rows: { values: { userEnteredValue: { stringValue?: string } }[] }[] } };
+  const batches: BatchUpdate[][] = [];
+  const store = Object.assign(new SheetsStore({ spreadsheetId: 'synthetic', lockBucket: 'synthetic' }), {
+    snapshot: async () => state,
+    withLock: async (_purpose: string, transaction: () => Promise<unknown>) => transaction(),
+    batch: async (requests: BatchUpdate[]) => { batches.push(requests); },
+  }) as SheetsStore;
+  const actor = 'editor@example.test';
+  const operationId = 'synthetic-operation';
+  const fingerprint = 'synthetic-fingerprint';
+  const edit: Change = { table: 'Tasks', record: shift(before, 2, 'move'), expectedVersion: before.version };
+  const allow = () => {};
+  await assert.rejects(store.save(actor, operationId, fingerprint, [edit], allow), /reason/i);
+  assert.equal(batches.length, 0);
+  const scheduleReason = 'DEC-015: Access window changed';
+  const changes = [{ ...edit, scheduleReason }];
+  await store.save(actor, operationId, fingerprint, changes, allow);
+  state.operations.push([operationId, actor, fingerprint, 'synthetic-timestamp', '[]']);
+  await store.save(actor, operationId, fingerprint, changes, allow);
+  assert.equal(batches.length, 1);
+  const history = batches[0].flatMap(request => request.updateCells?.start.sheetId === ids.History && request.updateCells.start.rowIndex > 0 ? request.updateCells.rows : []);
+  assert.equal(history.length, 1);
+  const cells = history[0].values.map(cell => cell.userEnteredValue.stringValue);
+  assert.equal(cells[4], before.id);
+  assert.deepEqual(JSON.parse(cells[6]!), before);
+  assert.deepEqual(JSON.parse(cells[7]!), { ...edit.record, version: before.version + 1 });
+  assert.equal(cells[8], scheduleReason);
 });
 
 test('dependency/date and progress warnings do not change other tasks', () => {

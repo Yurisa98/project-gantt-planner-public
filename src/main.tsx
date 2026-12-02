@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { addDays, addYears, Conflict, defaultProgress, makeRecord, modules, nextPeriod, periodStart, scales, shortDate, statuses, tables, today, type Change, type RecordData, type Scale, type Status, type Table } from '../shared/model';
+import { addDays, addYears, Conflict, defaultProgress, makeRecord, modules, nextPeriod, periodStart, plannedDatesChanged, scales, scheduleReasonMaxLength, shortDate, statuses, tables, today, type Change, type RecordData, type Scale, type Status, type Table } from '../shared/model';
 import { apiUrl, googleClientId, localClient, readBackup, remoteClient, type Client, type Workspace } from './client';
 import { demoAnchor } from './demo';
 import { Gantt } from './Gantt';
@@ -36,14 +36,17 @@ function SheetDialog({ title, children, onClose, busy = false }: { title: string
   </dialog>;
 }
 
-function Editor({ table, initial, projects, editable, close, save }: { table: Table; initial: RecordData; projects: RecordData[]; editable: boolean; close: () => void; save: (changes: Change[], operation?: string) => Promise<void> }) {
+function Editor({ table, initial, before, teamMode, projects, editable, close, save }: { table: Table; initial: RecordData; before?: RecordData; teamMode: boolean; projects: RecordData[]; editable: boolean; close: () => void; save: (changes: Change[], operation?: string) => Promise<void> }) {
   const [record, setRecord] = useState(initial);
+  const [baseline, setBaseline] = useState(before ?? initial);
+  const [scheduleReason, setScheduleReason] = useState('');
   const [dependencies, setDependencies] = useState(initial.dependencies.join(', '));
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState<RecordData>();
   const [busy, setBusy] = useState(false);
   const retry = useRef<{ data: string; id: string } | undefined>(undefined);
-  const dirty = JSON.stringify(record) !== JSON.stringify(initial) || dependencies !== initial.dependencies.join(', ');
+  const dirty = JSON.stringify(record) !== JSON.stringify(baseline) || dependencies !== baseline.dependencies.join(', ') || !!scheduleReason;
+  const needsReason = teamMode && table === 'Tasks' && baseline.version > 0 && plannedDatesChanged(baseline, record);
   const formRef = useRef<HTMLFormElement>(null);
   function exit() { if (!dirty || confirm('Discard unsaved edits?')) close(); }
   useEffect(() => {
@@ -57,9 +60,11 @@ function Editor({ table, initial, projects, editable, close, save }: { table: Ta
     event.preventDefault();
     setBusy(true); setError(''); setConflict(undefined);
     const payload = { ...record, dependencies: dependencies.split(',').map(id => id.trim()).filter(Boolean), title: record.title.trim() };
-    const hash = JSON.stringify(payload);
+    const change: Change = { table, record: payload, expectedVersion: record.version };
+    if (needsReason) change.scheduleReason = scheduleReason.trim();
+    const hash = JSON.stringify(change);
     if (retry.current?.data !== hash) retry.current = { data: hash, id: crypto.randomUUID() };
-    try { await save([{ table, record: payload, expectedVersion: record.version }], retry.current.id); close(); }
+    try { await save([change], retry.current.id); close(); }
     catch (err) {
       setError((err as Error).message);
       if (err instanceof Conflict) setConflict(err.current);
@@ -74,7 +79,7 @@ function Editor({ table, initial, projects, editable, close, save }: { table: Ta
 
   return <SheetDialog title={record.version ? `${editable ? 'Edit' : 'View'} ${label}` : `New ${label}`} onClose={exit} busy={busy}>
     <form onSubmit={submit} autoComplete="off" ref={formRef}>
-      {error && <div className="inline-warning form-error" tabIndex={-1} role="alert">{error}{conflict && <div><p>Latest: {conflict.title} · {conflict.status} · {conflict.progress}%<br />Planned {conflict.plannedStart || '–'} to {conflict.plannedEnd || '–'}</p><button type="button" onClick={() => { setRecord(conflict); setDependencies(conflict.dependencies.join(', ')); setConflict(undefined); setError(''); }}>Load latest version</button></div>}</div>}
+      {error && <div className="inline-warning form-error" tabIndex={-1} role="alert">{error}{conflict && <div><p>Latest: {conflict.title} · {conflict.status} · {conflict.progress}%<br />Planned {conflict.plannedStart || '–'} to {conflict.plannedEnd || '–'}</p><button type="button" onClick={() => { setRecord(conflict); setBaseline(conflict); setScheduleReason(''); setDependencies(conflict.dependencies.join(', ')); setConflict(undefined); setError(''); }}>Load latest version</button></div>}</div>}
       <fieldset disabled={!editable || busy}>
         {entry(table === 'Members' ? 'Google account email' : `${label[0].toUpperCase()}${label.slice(1)} name`, 'title', table === 'Members' ? 'email' : 'text', true)}
         {table === 'Members' ? <label>Role<select name="role" value={String(record.fields.role || 'Editor')} onChange={event => setRecord({ ...record, fields: { ...record.fields, role: event.target.value } })}><option>Editor</option><option>Viewer</option><option>Owner</option></select></label> : <>
@@ -87,6 +92,7 @@ function Editor({ table, initial, projects, editable, close, save }: { table: Ta
             <label>% Complete<input name="progress" type="number" min="0" max="100" step="1" required value={record.progress} onChange={event => setRecord({ ...record, progress: Number(event.target.value) })} /></label>
           </div>
           {(warning || percentWarning) && <p className="inline-warning" role="status">{warning && 'Completed task is missing Actual End. '}{percentWarning && 'Completion percentage and status differ.'}</p>}
+          {needsReason && <label>Schedule change reason<input name="scheduleReason" required maxLength={scheduleReasonMaxLength} value={scheduleReason} onChange={event => setScheduleReason(event.target.value)} /></label>}
           {table === 'Tasks' && <label>Dependency IDs<input name="dependencies" value={dependencies} onChange={event => setDependencies(event.target.value)} aria-describedby="dependency-help" /><small id="dependency-help">Separate task IDs with commas. This task ID is <code>{record.id}</code>.</small></label>}
           <div className="form-grid">{fieldLabels[table]?.map(key => <label key={key}>{key}{table === 'Risks & Issues' && key === 'Type' ? <select name="type" value={String(record.fields.Type || 'Risk')} onChange={event => setRecord({ ...record, fields: { ...record.fields, Type: event.target.value } })}><option>Risk</option><option>Issue</option></select> : <input name={key} value={record.fields[key] ?? ''} inputMode={numericFields.has(key) ? 'decimal' : undefined} onChange={event => setRecord({ ...record, fields: { ...record.fields, [key]: numericFields.has(key) && event.target.value.trim() && Number.isFinite(Number(event.target.value)) ? Number(event.target.value) : event.target.value } })} />}</label>)}</div>
           <label>Notes<textarea name="notes" rows={4} maxLength={8000} value={record.notes} onChange={event => setRecord({ ...record, notes: event.target.value })} /></label>
@@ -134,7 +140,7 @@ function App() {
   const client = useMemo(() => demo ? localClient() : token ? remoteClient(token) : null, [demo, token]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [connectionError, setConnectionError] = useState('');
-  const [editor, setEditor] = useState<{ table: Table; row: RecordData }>();
+  const [editor, setEditor] = useState<{ table: Table; row: RecordData; before?: RecordData }>();
   const [notice, setNotice] = useState({ kind: '', message: '' });
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -274,7 +280,7 @@ function App() {
             <select aria-label="Timeline duration" name="duration" value={years} onChange={event => setYears(Number(event.target.value))}><option value={0}>Default range</option><option value={1}>1 year</option><option value={3}>3 years</option><option value={5}>5 years</option><option value={10}>10 years</option></select>
           </div><div className="legend"><span><i className="legend-plan" />Planned</span><span><i className="legend-actual" />Actual</span><span><i className="legend-today" />Today</span></div></div>
           <Gantt start={start} end={end} scale={scale} editable={editable && !busy} viewKey={viewKey} page={query} loading={!workspace} error={connectionError}
-            onEdit={row => setEditor({ table: 'Tasks', row })} onProject={id => { setProject(project === id ? '' : id); setPhase(''); }} onMove={row => void move(row)} onAdd={addTask} />
+            onEdit={row => setEditor({ table: 'Tasks', row })} onProject={id => { setProject(project === id ? '' : id); setPhase(''); }} onMove={(row, before) => { if (demo) void move(row); else setEditor({ table: 'Tasks', row, before }); }} onAdd={addTask} />
           <div className="workbench-foot"><span>{demo ? 'Demo changes stay in this browser.' : 'Shared schedule · Saved to Google Sheets'}</span><span>Drag planned bars to reschedule. Select a task to edit.</span></div>
         </section>}
         {screen === 'Overview' && <section className="overview">
@@ -292,7 +298,7 @@ function App() {
         </section>}
       </>}
     </main>
-    {editor && <Editor key={editor.row.id} table={editor.table} initial={editor.row} projects={projects} editable={editor.table === 'Members' ? !!owner : editable} close={() => setEditor(undefined)} save={save} />}
+    {editor && <Editor key={editor.row.id} table={editor.table} initial={editor.row} before={editor.before} teamMode={!demo} projects={projects} editable={editor.table === 'Members' ? !!owner : editable} close={() => setEditor(undefined)} save={save} />}
     {filePreview && <SheetDialog title="Review import" busy={busy} onClose={() => { setFilePreview(undefined); bulkRequest.current = null; }}><div className="import-preview"><p>{filePreview.file}</p><dl>{tables.filter(table => table !== 'Members').map(table => <div key={table}><dt>{table}</dt><dd>{filePreview.data[table].length}</dd></div>)}</dl>{filePreview.errors.length > 0 && <ul className="inline-warning" aria-label="Import errors">{filePreview.errors.map((error, i) => <li key={i}>{error}</li>)}</ul>}{filePreview.warnings.length > 0 && <ul aria-label="Import warnings">{filePreview.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>}<button className="primary" disabled={busy || !!filePreview.errors.length} onClick={() => void applyFile()}>{busy ? 'Saving…' : 'Confirm import'}</button></div></SheetDialog>}
   </div>;
 }

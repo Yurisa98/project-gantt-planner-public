@@ -66,5 +66,5 @@ export function readBackup(value: unknown): Data {
   const base = emptyData();
   for (const table of tables) if (!Array.isArray(raw[table])) throw new Error(`Backup is missing ${table}.`);
   const changes = tables.flatMap(table => raw[table].map(record => ({ table, record, expectedVersion: 0 })));
-  return changes.length ? applyChanges(base, changes, true).data : base;
+  return changes.length ? applyChanges(base, changes, { preserveVersions: true }).data : base;
 }

@@ -13,7 +13,7 @@ interface Props {
   start: string; end: string; scale: Scale; editable: boolean; viewKey: string; loading: boolean; error: string;
   page: (offset: number, limit: number) => Promise<Page<ScheduleRow>>;
   onEdit: (row: RecordData) => void; onProject: (id: string) => void;
-  onMove: (row: RecordData) => void; onAdd: () => void;
+  onMove: (row: RecordData, before: RecordData) => void; onAdd: () => void;
 }
 
 function label(start: string, scale: Scale) {
@@ -104,7 +104,7 @@ export function Gantt(props: Props) {
     drag.current = null;
     setPreview(null);
     suppress.current = active.moved;
-    if (!cancel && active.moved && (active.next.plannedStart !== active.record.plannedStart || active.next.plannedEnd !== active.record.plannedEnd)) onMove(active.next);
+    if (!cancel && active.moved && (active.next.plannedStart !== active.record.plannedStart || active.next.plannedEnd !== active.record.plannedEnd)) onMove(active.next, active.record);
   }
 
   function shape(beginDate: string, endDate: string) {
