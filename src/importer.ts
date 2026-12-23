@@ -108,15 +108,58 @@ export async function importWorkbook(file: string, buffer: ArrayBuffer): Promise
   return { file, data, warnings, errors };
 }
 
+export function duplicateTaskWarnings(data: Data, existing: Data): string[] {
+  const projects = new Map(existing.Projects.filter(row => !row.archived).map(row => [row.title.toLowerCase(), row.id]));
+  const existingCodes = new Set(
+    existing.Tasks.filter(row => !row.archived && row.code.trim()).map(row => `${row.projectId}:${row.code.trim().toLowerCase()}`),
+  );
+  let matches = 0;
+  for (const task of data.Tasks) {
+    const code = task.code.trim().toLowerCase();
+    if (!code) continue;
+    const project = data.Projects.find(p => p.id === task.projectId);
+    const projectId = (project && projects.get(project.title.toLowerCase())) || task.projectId;
+    if (existingCodes.has(`${projectId}:${code}`)) matches++;
+  }
+  return matches ? [`${matches} ${matches === 1 ? 'task matches' : 'tasks match'} existing task codes and will be updated.`] : [];
+}
+
 export function importChanges(data: Data, existing: Data): Change[] {
   const projects = new Map(existing.Projects.filter(row => !row.archived).map(row => [row.title.toLowerCase(), row]));
   const map = new Map(data.Projects.map(project => [project.id, projects.get(project.title.toLowerCase())?.id || project.id]));
+  const existingTasks = new Map(
+    existing.Tasks.filter(row => !row.archived && row.code.trim()).map(row => [`${row.projectId}:${row.code.trim().toLowerCase()}`, row]),
+  );
+  const taskMap = new Map<string, string>();
+  for (const task of data.Tasks) {
+    const code = task.code.trim().toLowerCase();
+    if (!code) continue;
+    const projectId = map.get(task.projectId) || task.projectId;
+    const match = existingTasks.get(`${projectId}:${code}`);
+    if (match) taskMap.set(task.id, match.id);
+  }
   const changes: Change[] = [];
   for (const table of tables) {
     if (table === 'Members') continue;
     for (const record of data[table]) {
       if (table === 'Projects' && map.get(record.id) !== record.id) continue;
-      changes.push({ table, record: { ...record, projectId: map.get(record.projectId) || record.projectId }, expectedVersion: 0 });
+      const projectId = map.get(record.projectId) || record.projectId;
+      if (table === 'Tasks') {
+        const code = record.code.trim().toLowerCase();
+        const match = code ? existingTasks.get(`${projectId}:${code}`) : undefined;
+        const dependencies = record.dependencies.map(id => taskMap.get(id) || id);
+        if (match) {
+          changes.push({
+            table,
+            record: { ...match, ...record, id: match.id, projectId, dependencies, actualStart: match.actualStart, actualEnd: match.actualEnd, version: match.version },
+            expectedVersion: match.version,
+          });
+          continue;
+        }
+        changes.push({ table, record: { ...record, projectId, dependencies }, expectedVersion: 0 });
+        continue;
+      }
+      changes.push({ table, record: { ...record, projectId }, expectedVersion: 0 });
     }
   }
   return changes;

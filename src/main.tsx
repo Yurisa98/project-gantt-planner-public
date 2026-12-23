@@ -213,7 +213,21 @@ function App() {
       } else {
         const task = new Worker(new URL('./import.worker.ts', import.meta.url), { type: 'module' });
         worker.current = task;
-        task.onmessage = ({ data }) => { if (data.error) setNotice({ kind: 'error', message: data.error }); else setFilePreview(data.result); task.terminate(); worker.current = null; setFileBusy(false); };
+        task.onmessage = async ({ data }) => {
+          if (data.error) setNotice({ kind: 'error', message: data.error });
+          else {
+            const result = data.result as ImportPreview;
+            try {
+              if (client) {
+                const existing = await client.backup();
+                const { duplicateTaskWarnings } = await import('./importer');
+                result.warnings = [...duplicateTaskWarnings(result.data, existing), ...result.warnings];
+              }
+            } catch { /* preview still usable without duplicate check */ }
+            setFilePreview(result);
+          }
+          task.terminate(); worker.current = null; setFileBusy(false);
+        };
         task.onerror = () => { setNotice({ kind: 'error', message: 'Could not read the Excel file.' }); task.terminate(); worker.current = null; setFileBusy(false); };
         const bytes = await file.arrayBuffer();
         if (worker.current === task) task.postMessage({ name: file.name, bytes }, [bytes]);
