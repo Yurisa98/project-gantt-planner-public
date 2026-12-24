@@ -220,8 +220,8 @@ function App() {
             try {
               if (client) {
                 const existing = await client.backup();
-                const { duplicateTaskWarnings } = await import('./importer');
-                result.warnings = [...duplicateTaskWarnings(result.data, existing), ...result.warnings];
+                const { dependencyWarnings, duplicateTaskWarnings } = await import('./importer');
+                result.warnings = [...duplicateTaskWarnings(result.data, existing), ...dependencyWarnings(result.data, existing), ...result.warnings];
               }
             } catch { /* preview still usable without duplicate check */ }
             setFilePreview(result);
