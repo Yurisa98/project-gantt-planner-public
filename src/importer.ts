@@ -151,7 +151,14 @@ export function importChanges(data: Data, existing: Data): Change[] {
         if (match) {
           changes.push({
             table,
-            record: { ...match, ...record, id: match.id, projectId, dependencies, actualStart: match.actualStart, actualEnd: match.actualEnd, version: match.version },
+            record: {
+              ...match, ...record, id: match.id, projectId, dependencies,
+              actualStart: match.actualStart, actualEnd: match.actualEnd,
+              notes: match.notes,
+              fields: { ...match.fields, ...record.fields },
+              progress: record.status !== match.status ? record.progress : match.progress,
+              version: match.version,
+            },
             expectedVersion: match.version,
           });
           continue;

@@ -17,6 +17,10 @@ test('importChanges updates existing tasks by code and preserves actual dates an
         plannedEnd: '2026-01-05',
         actualStart: '2026-01-02',
         actualEnd: '2026-01-04',
+        notes: 'Keep this note',
+        progress: 80,
+        status: 'In Progress',
+        fields: { Priority: 'High', Custom: 'keep-me' },
       }),
       expectedVersion: 0,
     },
@@ -32,6 +36,9 @@ test('importChanges updates existing tasks by code and preserves actual dates an
       title: 'Updated title',
       plannedStart: '2026-01-03',
       plannedEnd: '2026-01-08',
+      status: 'In Progress',
+      progress: 50,
+      fields: { Priority: 'Low', 'Original status': 'In Progress' },
     }),
     makeRecord({
       id: 'imp-t2',
@@ -54,6 +61,10 @@ test('importChanges updates existing tasks by code and preserves actual dates an
   assert.equal(changes[0].record.title, 'Updated title');
   assert.equal(changes[0].record.actualStart, '2026-01-02');
   assert.equal(changes[0].record.actualEnd, '2026-01-04');
+  assert.equal(changes[0].record.notes, 'Keep this note');
+  assert.equal(changes[0].record.progress, 80);
+  assert.equal(changes[0].record.fields.Priority, 'Low');
+  assert.equal(changes[0].record.fields.Custom, 'keep-me');
   assert.equal(changes[1].expectedVersion, 0);
   assert.deepEqual(changes[1].record.dependencies, ['t1']);
 
@@ -61,4 +72,8 @@ test('importChanges updates existing tasks by code and preserves actual dates an
   assert.equal(applied.Tasks.length, 2);
   assert.equal(applied.Tasks[0].title, 'Updated title');
   assert.equal(applied.Tasks[0].version, 2);
+  assert.equal(applied.Tasks[0].notes, 'Keep this note');
+  assert.equal(applied.Tasks[0].progress, 80);
+  assert.equal(applied.Tasks[0].fields.Priority, 'Low');
+  assert.equal(applied.Tasks[0].fields.Custom, 'keep-me');
 });
