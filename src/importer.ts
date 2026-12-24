@@ -149,14 +149,26 @@ export function importChanges(data: Data, existing: Data): Change[] {
         const match = code ? existingTasks.get(`${projectId}:${code}`) : undefined;
         const dependencies = record.dependencies.map(id => taskMap.get(id) || id);
         if (match) {
+          const hasStatusField = 'Original status' in record.fields;
+          const originalStatus = String(record.fields['Original status'] ?? '').trim().toLowerCase();
+          const suppliedStatus = hasStatusField
+            ? statuses.find(value => value.toLowerCase() === originalStatus)
+            : statuses.find(value => value === record.status);
+          const fields: Record<string, string | number> = { ...match.fields };
+          for (const [key, value] of Object.entries(record.fields)) {
+            if (value === '' || value === null || value === undefined) continue;
+            if (key === 'Original status' && !suppliedStatus) continue;
+            fields[key] = value;
+          }
           changes.push({
             table,
             record: {
               ...match, ...record, id: match.id, projectId, dependencies,
               actualStart: match.actualStart, actualEnd: match.actualEnd,
               notes: match.notes,
-              fields: { ...match.fields, ...record.fields },
-              progress: record.status !== match.status ? record.progress : match.progress,
+              status: suppliedStatus ?? match.status,
+              fields,
+              progress: suppliedStatus && suppliedStatus !== match.status ? record.progress : match.progress,
               version: match.version,
             },
             expectedVersion: match.version,
